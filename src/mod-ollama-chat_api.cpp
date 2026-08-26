@@ -21,23 +21,12 @@ std::string ExtractTextBetweenDoubleQuotes(const std::string& response)
     return response;
 }
 
-// Function to perform the API call.
-std::string QueryOllamaAPI(const std::string& prompt)
+// Builds the request body shared by every call into the API.
+// `formatSchema`, when given, is a JSON schema handed to Ollama's `format` parameter so
+// the model is constrained to answer with matching JSON. Left empty the body is exactly
+// what it has always been.
+static nlohmann::json BuildOllamaRequestData(const std::string& prompt, const std::string& formatSchema)
 {
-    // Initialize our custom HTTP client
-    static OllamaHttpClient httpClient;
-    
-    if (!httpClient.IsAvailable())
-    {
-        LOG_ERROR("server.loading", "[OllamaChat] ERROR: HTTP client not available. Check if Ollama service is running and accessible.");
-        if(g_DebugEnabled)
-        {
-            LOG_INFO("server.loading", "[OllamaChat] Debug: HTTP client initialization failed.");
-        }
-        return "";
-    }
-
-    std::string url   = g_OllamaUrl;
     std::string model = g_OllamaModel;
 
     // Sanitize the prompt to ensure it's valid UTF-8 before creating JSON
@@ -132,7 +121,66 @@ std::string QueryOllamaAPI(const std::string& prompt)
         requestData["hidethinking"] = true;
     }
 
-    std::string requestDataStr = requestData.dump();
+    if (!formatSchema.empty())
+    {
+        // Structured output. Ollama accepts either the literal string "json" or a JSON
+        // schema object; a schema is far more reliable than asking for JSON in prose.
+        try
+        {
+            requestData["format"] = nlohmann::json::parse(formatSchema);
+        }
+        catch (const std::exception& e)
+        {
+            LOG_ERROR("server.loading", "[OllamaChat] ERROR: Invalid response format schema, ignoring it. Exception: {}", e.what());
+        }
+    }
+
+    return requestData;
+}
+
+// Concatenates the `response` fields out of Ollama's (possibly streamed) reply.
+static std::string ExtractOllamaResponseBody(const std::string& responseBuffer)
+{
+    std::stringstream ss(responseBuffer);
+    std::string line;
+    std::ostringstream extractedResponse;
+
+    while (std::getline(ss, line))
+    {
+        if (line.empty() || std::all_of(line.begin(), line.end(), isspace))
+            continue;
+
+        nlohmann::json jsonResponse = nlohmann::json::parse(line);
+
+        if (jsonResponse.contains("response") && !jsonResponse["response"].get<std::string>().empty())
+        {
+            extractedResponse << jsonResponse["response"].get<std::string>();
+        }
+    }
+
+    return extractedResponse.str();
+}
+
+// Function to perform the API call.
+std::string QueryOllamaAPI(const std::string& prompt)
+{
+    // Initialize our custom HTTP client
+    static OllamaHttpClient httpClient;
+
+    if (!httpClient.IsAvailable())
+    {
+        LOG_ERROR("server.loading", "[OllamaChat] ERROR: HTTP client not available. Check if Ollama service is running and accessible.");
+        if(g_DebugEnabled)
+        {
+            LOG_INFO("server.loading", "[OllamaChat] Debug: HTTP client initialization failed.");
+        }
+        return "";
+    }
+
+    std::string url   = g_OllamaUrl;
+    std::string model = g_OllamaModel;
+
+    std::string requestDataStr = BuildOllamaRequestData(prompt, "").dump();
 
     // Make HTTP POST request using our custom client
     std::string responseBuffer = httpClient.Post(url, requestDataStr);
@@ -147,24 +195,11 @@ std::string QueryOllamaAPI(const std::string& prompt)
         return "";
     }
 
-    std::stringstream ss(responseBuffer);
-    std::string line;
-    std::ostringstream extractedResponse;
+    std::string botReply;
 
     try
     {
-        while (std::getline(ss, line))
-        {
-            if (line.empty() || std::all_of(line.begin(), line.end(), isspace))
-                continue;
-
-            nlohmann::json jsonResponse = nlohmann::json::parse(line);
-
-            if (jsonResponse.contains("response") && !jsonResponse["response"].get<std::string>().empty())
-            {
-                extractedResponse << jsonResponse["response"].get<std::string>();
-            }
-        }
+        botReply = ExtractOllamaResponseBody(responseBuffer);
     }
     catch (const std::exception& e)
     {
@@ -175,8 +210,6 @@ std::string QueryOllamaAPI(const std::string& prompt)
         }
         return "";
     }
-
-    std::string botReply = extractedResponse.str();
 
     botReply = ExtractTextBetweenDoubleQuotes(botReply);
 
@@ -218,6 +251,60 @@ std::string QueryOllamaAPI(const std::string& prompt)
     }
 
     return botReply;
+}
+
+// Same call, but constrained to a JSON schema via Ollama's `format` parameter, and with
+// the plain-text post-processing skipped so the JSON reaches the caller intact.
+// Additive: QueryOllamaAPI's behaviour is unchanged.
+std::string QueryOllamaAPIStructured(const std::string& prompt, const std::string& formatSchema)
+{
+    static OllamaHttpClient httpClient;
+
+    if (!httpClient.IsAvailable())
+    {
+        LOG_ERROR("server.loading", "[OllamaChat] ERROR: HTTP client not available. Check if Ollama service is running and accessible.");
+        return "";
+    }
+
+    std::string url = g_OllamaUrl;
+
+    std::string requestDataStr = BuildOllamaRequestData(prompt, formatSchema).dump();
+    std::string responseBuffer = httpClient.Post(url, requestDataStr);
+
+    if (responseBuffer.empty())
+    {
+        LOG_ERROR("server.loading", "[OllamaChat] ERROR: Failed to reach Ollama API at {}. Check URL configuration and network connectivity.", url);
+        return "";
+    }
+
+    std::string reply;
+
+    try
+    {
+        reply = ExtractOllamaResponseBody(responseBuffer);
+    }
+    catch (const std::exception& e)
+    {
+        LOG_ERROR("server.loading", "[OllamaChat] ERROR: JSON parsing failed. Exception: {}", e.what());
+        if(g_DebugEnabled)
+        {
+            LOG_INFO("server.loading", "[OllamaChat] Debug: Response buffer content: {}", responseBuffer);
+        }
+        return "";
+    }
+
+    if (reply.empty())
+    {
+        LOG_ERROR("server.loading", "[OllamaChat] ERROR: Empty structured response extracted from API.");
+        return "";
+    }
+
+    if(g_DebugEnabled)
+    {
+        LOG_INFO("server.loading", "[Ollama Chat] Parsed structured response: {}", reply);
+    }
+
+    return reply;
 }
 
 // Helper function to check if a response is valid (not empty and not an error)

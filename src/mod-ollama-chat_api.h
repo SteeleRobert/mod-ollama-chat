@@ -7,6 +7,10 @@
 
 std::string QueryOllamaAPI(const std::string& prompt);
 
+// Same call constrained to a JSON schema via Ollama's `format` parameter. Returns the
+// model's raw JSON rather than the plain-text reply.
+std::string QueryOllamaAPIStructured(const std::string& prompt, const std::string& formatSchema);
+
 // Checks if an API response is valid (not an error message)
 bool IsValidAPIResponse(const std::string& response);
 
