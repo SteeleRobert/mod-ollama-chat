@@ -904,3 +904,217 @@ OllamaChat.RAGSimilarityThreshold = 0.3
 #     Description: Template for including RAG information in bot prompts.
 #     Placeholders (named): {rag_info}
 OllamaChat.RAGPromptTemplate = "RELEVANT INFORMATION:\n{rag_info}\nUse this information to provide accurate and detailed responses when applicable."
+
+
+# --------------------------------------------
+# EPISODIC BOT MEMORY
+# --------------------------------------------
+#
+# Bots keep a continuous log of the things that happen to them (mod_ollama_chat_bot_events)
+# and, on top of it, rolling biography chapters written by the LLM
+# (mod_ollama_chat_bot_biography). Both tables are created automatically on startup.
+#
+# Event types are free-form strings, so capture is deny-listed rather than allow-listed:
+# a new kind of memory added to the module starts being recorded without any change here.
+
+# OllamaChat.Memory.Enable
+#     Description: Master switch for episodic memory. When 0 nothing is captured, nothing
+#                  is summarised, and no memory is added to bot prompts.
+#     Default:     1 (true)
+OllamaChat.Memory.Enable = 1
+
+# OllamaChat.Memory.Disabled
+#     Description: Comma-separated list of event types that must NOT be captured. Anything
+#                  not named here is captured, including event types added in later versions.
+#                  Types shipped with the module: killed, pet_killed, killed_player, died,
+#                  quest_done, leveled_up, got_item, achievement, learned_spell,
+#                  duel_requested, duel_started, duel_won, duel_lost, attacked_by,
+#                  grouped_with.
+#     Example:     OllamaChat.Memory.Disabled = "pet_killed,duel_requested"
+#     Default:     "" (capture everything)
+OllamaChat.Memory.Disabled = ""
+
+# OllamaChat.Memory.CaptureLearnedSpell
+#     Description: Named toggle for learned_spell, which fires often while levelling.
+#                  Equivalent to adding learned_spell to OllamaChat.Memory.Disabled.
+#                  Learned spells are coalesced per zone, so a whole trainer visit becomes
+#                  one row with a count rather than one row per rank.
+#     Default:     1 (true)
+OllamaChat.Memory.CaptureLearnedSpell = 1
+
+# OllamaChat.Memory.CoalesceWindowSec
+#     Description: A repeat of the same event (same bot, same type, same coalesce key -
+#                  for a kill that is creature entry plus zone) inside this many seconds
+#                  bumps the existing row's counter instead of inserting a new row.
+#                  "Killed Riverpaw Gnoll x23 in Westfall" is one row and better
+#                  summarisation input than 23 rows. 0 disables coalescing entirely.
+#     Default:     900 (15 minutes)
+OllamaChat.Memory.CoalesceWindowSec = 900
+
+# OllamaChat.Memory.LootQualityMin
+#     Description: Minimum item quality worth remembering when a bot loots something.
+#                  0 = Poor, 1 = Common, 2 = Uncommon, 3 = Rare, 4 = Epic, 5 = Legendary.
+#     Default:     2 (Uncommon)
+OllamaChat.Memory.LootQualityMin = 2
+
+# OllamaChat.Memory.AttackerDedupeSec
+#     Description: A bot records at most one attacked_by event per attacking player per
+#                  this many seconds, so a long fight is one memory rather than a firehose.
+#     Default:     600 (10 minutes)
+OllamaChat.Memory.AttackerDedupeSec = 600
+
+# OllamaChat.Memory.DeathCauseGraceSec
+#     Description: A death whose cause was already captured (killed by a creature or by a
+#                  player) suppresses the causeless fallback for this many seconds, so one
+#                  death produces exactly one row. Only environmental deaths - falling,
+#                  drowning, lava, fatigue - reach the fallback.
+#     Default:     30
+OllamaChat.Memory.DeathCauseGraceSec = 30
+
+# OllamaChat.Memory.FlushIntervalSec
+#     Description: How often buffered events are written to the database. Capture itself
+#                  is in-memory and cheap; this is the only thing that touches the disk.
+#     Default:     120
+OllamaChat.Memory.FlushIntervalSec = 120
+
+# OllamaChat.Memory.EnableSummarization
+#     Description: Enable the background pass that turns raw events into biography
+#                  chapters. Turning it off still records events; bots simply have no
+#                  long-term narrative, only recent events.
+#     Default:     1 (true)
+OllamaChat.Memory.EnableSummarization = 1
+
+# OllamaChat.Memory.SummarizeThreshold
+#     Description: A bot gets a new biography chapter once it has at least this many
+#                  unsummarised events.
+#     Default:     40
+OllamaChat.Memory.SummarizeThreshold = 40
+
+# OllamaChat.Memory.SummarizeMaxAgeHours
+#     Description: ...or once its oldest unsummarised event is this old, whichever comes
+#                  first. Keeps quiet bots from never getting a chapter.
+#     Default:     24
+OllamaChat.Memory.SummarizeMaxAgeHours = 24
+
+# OllamaChat.Memory.SummarizeIntervalSec
+#     Description: How often the summarisation pass runs.
+#     Default:     600 (10 minutes)
+OllamaChat.Memory.SummarizeIntervalSec = 600
+
+# OllamaChat.Memory.SummarizeBotsPerPass
+#     Description: How many bots may be summarised in a single pass. Each one is an LLM
+#                  call, so this bounds how much of the model's time memory can take.
+#     Default:     3
+OllamaChat.Memory.SummarizeBotsPerPass = 3
+
+# OllamaChat.Memory.SummarizeMaxEvents
+#     Description: Maximum number of event rows fed into a single chapter. Anything beyond
+#                  this is left for the next chapter rather than overflowing the context.
+#     Default:     200
+OllamaChat.Memory.SummarizeMaxEvents = 200
+
+# OllamaChat.Memory.MaxChapters
+#     Description: Once a bot has more than this many chapters the oldest half is folded
+#                  into a single "early life" chapter, so memory decays gracefully instead
+#                  of being truncated. Raw events are never deleted, so biographies can be
+#                  regenerated after prompt tuning. 0 disables compaction.
+#     Default:     10
+OllamaChat.Memory.MaxChapters = 10
+
+# OllamaChat.Memory.RetrievalChapters
+#     Description: How many of the most recent biography chapters are put into a prompt.
+#     Default:     3
+OllamaChat.Memory.RetrievalChapters = 3
+
+# OllamaChat.Memory.RetrievalEvents
+#     Description: How many individual recent events are put into a prompt. They are
+#                  chosen by rarity weight decayed by age, so one death outranks fifty
+#                  gnoll kills, then presented in the order they happened.
+#     Default:     8
+OllamaChat.Memory.RetrievalEvents = 8
+
+# OllamaChat.Memory.SpeakerHistoryEvents
+#     Description: How many shared events are summarised into the "what you remember doing
+#                  with this person" line - duels, fights and grouping survive a restart
+#                  even when the pair has never spoken.
+#     Default:     3
+OllamaChat.Memory.SpeakerHistoryEvents = 3
+
+# OllamaChat.Memory.RecencyHalfLifeHours
+#     Description: How fast an event's rarity weight decays with age when picking which
+#                  events to put in a prompt. Larger values keep old events competitive.
+#     Default:     24
+OllamaChat.Memory.RecencyHalfLifeHours = 24
+
+# OllamaChat.Memory.RarityWeights
+#     Description: Comma-separated "type:weight" pairs deciding which events are
+#                  interesting enough to reach a prompt. Any type not listed uses
+#                  OllamaChat.Memory.DefaultRarityWeight, so new event types are ranked
+#                  sensibly without being named here.
+#     Default:     see below
+OllamaChat.Memory.RarityWeights = "killed:1,pet_killed:1,used_object:1,learned_spell:2,duel_requested:3,duel_started:3,quest_done:4,got_item:5,leveled_up:6,grouped_with:6,attacked_by:7,duel_won:7,duel_lost:7,achievement:8,killed_player:8,died:10"
+
+# OllamaChat.Memory.DefaultRarityWeight
+#     Description: Rarity weight used for any event type not named in RarityWeights.
+#     Default:     4.0
+OllamaChat.Memory.DefaultRarityWeight = 4.0
+
+# OllamaChat.Memory.DetailSkipKeys
+#     Description: Comma-separated list of keys in an event's detail payload that are too
+#                  noisy to put in front of the model - raw database ids, mostly. Every
+#                  other key of every event type is rendered generically as "key=value",
+#                  which is what lets a new event type reach prompts with no code change.
+#     Default:     "creature_entry,quest_id,item_id,spell_id,achievement_id,attacker_class"
+OllamaChat.Memory.DetailSkipKeys = "creature_entry,quest_id,item_id,spell_id,achievement_id,attacker_class"
+
+# --------------------------------------------
+# Memory prompt templates
+#
+# These are left commented out on purpose. This config format has no escape for a line
+# break - a "\n" written here reaches the model as a literal backslash-n - and every one
+# of these templates needs real line breaks. Left commented, the module uses its built-in
+# defaults, which have them. Uncomment only for single-line wording changes.
+# --------------------------------------------
+
+# OllamaChat.Memory.IdentityTemplate
+#     Description: Line that introduces the memory block.
+#     Placeholders (named): {bot_name} {bot_level} {bot_zone}
+# OllamaChat.Memory.IdentityTemplate = "You are {bot_name}, level {bot_level}, currently in {bot_zone}. What follows is what you personally remember of your own life."
+
+# OllamaChat.Memory.ChapterHeaderTemplate
+#     Description: Header above the biography chapters. No placeholders.
+# OllamaChat.Memory.ChapterHeaderTemplate = "Your life so far:"
+
+# OllamaChat.Memory.ChapterLineTemplate
+#     Description: Format of a single biography chapter.
+#     Placeholders (named): {chapter}
+# OllamaChat.Memory.ChapterLineTemplate = "- {chapter}"
+
+# OllamaChat.Memory.EventHeaderTemplate
+#     Description: Header above the recent events. No placeholders.
+# OllamaChat.Memory.EventHeaderTemplate = "Things that have happened to you recently:"
+
+# OllamaChat.Memory.EventLineTemplate
+#     Description: Format of a single remembered event. {description} is the generic
+#                  rendering that works for any event type, including ones added later.
+#     Placeholders (named): {when} {description} {event_type} {actor_name} {count}
+#                           {bot_level} {zone}
+# OllamaChat.Memory.EventLineTemplate = "- {when}: {description}"
+
+# OllamaChat.Memory.SpeakerHistoryTemplate
+#     Description: The "what you remember doing with this person" line, composed after the
+#                  chat history so it sits closest to the message being answered.
+#     Placeholders (named): {player_name} {summary}
+# OllamaChat.Memory.SpeakerHistoryTemplate = "What you remember doing with {player_name}: {summary}"
+
+# OllamaChat.Memory.SummarizePromptTemplate
+#     Description: Prompt used to turn a batch of events into one biography chapter. The
+#                  call sends Ollama's `format` parameter with a {"chapter": string} schema,
+#                  so the model is constrained to answer with matching JSON.
+#     Placeholders (named): {bot_name} {level_start} {level_end} {event_count} {events}
+# OllamaChat.Memory.SummarizePromptTemplate = "..."
+
+# OllamaChat.Memory.CompactPromptTemplate
+#     Description: Prompt used to fold a bot's oldest chapters into one "early life" chapter.
+#     Placeholders (named): {bot_name} {level_start} {level_end} {chapters}
+# OllamaChat.Memory.CompactPromptTemplate = "..."
