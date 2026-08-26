@@ -164,6 +164,8 @@ uint32_t    g_MemoryRecencyHalfLifeHours  = 24;
 float       g_MemoryDefaultRarityWeight   = 4.0f;
 std::unordered_map<std::string, float> g_MemoryRarityWeights;
 std::vector<std::string> g_MemoryDetailSkipKeys;
+bool        g_MemoryLlmLogEnable          = true;
+uint32_t    g_MemoryLlmLogKeepRows        = 1000;
 
 std::string g_MemorySummarizePromptTemplate;
 std::string g_MemoryCompactPromptTemplate;
@@ -553,11 +555,13 @@ void LoadOllamaChatConfig()
     g_MemorySpeakerHistoryEvents      = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.SpeakerHistoryEvents", 3);
     g_MemoryRecencyHalfLifeHours      = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.RecencyHalfLifeHours", 24);
     g_MemoryDefaultRarityWeight       = sConfigMgr->GetOption<float>("OllamaChat.Memory.DefaultRarityWeight", 4.0f);
+    g_MemoryLlmLogEnable              = sConfigMgr->GetOption<bool>("OllamaChat.Memory.LlmLogEnable", true);
+    g_MemoryLlmLogKeepRows            = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.LlmLogKeepRows", 1000);
 
     g_MemorySummarizePromptTemplate   = sConfigMgr->GetOption<std::string>("OllamaChat.Memory.SummarizePromptTemplate",
-        "You are writing the diary of {bot_name}, an adventurer in World of Warcraft. Between level {level_start} and level {level_end} these {event_count} things happened to them, oldest first:\n{events}\nWrite two to four sentences of first-person prose summarising this stretch of their life. Dwell on whatever is unusual, dramatic or personal; ignore raw numeric ids. Answer with a JSON object of the form {{\"chapter\": \"...\"}}.");
+        "You are writing the diary of {bot_name}, an adventurer in World of Warcraft. Between level {level_start} and level {level_end} these {event_count} things happened to them, oldest first:\n{events}\nWrite two to four sentences of first-person prose summarising this stretch of their life. Dwell on whatever is unusual, dramatic or personal; ignore raw numeric ids. Reply with exactly {{\"chapter\": \"your prose here\"}} and nothing else - no markdown, no code fence, no commentary.");
     g_MemoryCompactPromptTemplate     = sConfigMgr->GetOption<std::string>("OllamaChat.Memory.CompactPromptTemplate",
-        "These are the earliest diary chapters of {bot_name}, covering level {level_start} to level {level_end}:\n{chapters}\nCondense them into a single 'early life' chapter of three to five sentences that keeps the most memorable moments and lets the rest fade. Answer with a JSON object of the form {{\"chapter\": \"...\"}}.");
+        "These are the earliest diary chapters of {bot_name}, covering level {level_start} to level {level_end}:\n{chapters}\nCondense them into a single 'early life' chapter of three to five sentences that keeps the most memorable moments and lets the rest fade. Reply with exactly {{\"chapter\": \"your prose here\"}} and nothing else - no markdown, no code fence, no commentary.");
 
     g_MemoryIdentityTemplate          = sConfigMgr->GetOption<std::string>("OllamaChat.Memory.IdentityTemplate",
         "You are {bot_name}, level {bot_level}, currently in {bot_zone}. What follows is what you personally remember of your own life.\n");

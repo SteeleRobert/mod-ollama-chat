@@ -12,6 +12,7 @@
 #include "PlayerbotMgr.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <deque>
 #include <mutex>
@@ -211,28 +212,140 @@ namespace
         return rendered;
     }
 
-    // Pulls the chapter out of a structured-output response, falling back to the raw
-    // text so a model that ignores the schema still produces something usable.
-    std::string ExtractChapterFromResponse(const std::string& response)
+    std::string TrimWhitespace(const std::string& text)
     {
+        size_t first = text.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos)
+            return "";
+
+        size_t last = text.find_last_not_of(" \t\r\n");
+        return text.substr(first, last - first + 1);
+    }
+
+    // Models like to wrap an answer in ```json ... ``` even when told not to.
+    std::string StripMarkdownFences(const std::string& text)
+    {
+        std::string result = TrimWhitespace(text);
+        if (result.rfind("```", 0) != 0)
+            return result;
+
+        size_t firstLineEnd = result.find('\n');
+        if (firstLineEnd == std::string::npos)
+            return result;
+
+        result = result.substr(firstLineEnd + 1);
+
+        size_t closing = result.rfind("```");
+        if (closing != std::string::npos)
+            result = result.substr(0, closing);
+
+        return TrimWhitespace(result);
+    }
+
+    // First balanced {...} block, quote- and escape-aware, so prose wrapped around the
+    // object does not defeat it.
+    std::string ExtractJsonObject(const std::string& text)
+    {
+        size_t start = text.find('{');
+        if (start == std::string::npos)
+            return "";
+
+        int  depth    = 0;
+        bool inString = false;
+        bool escaped  = false;
+
+        for (size_t i = start; i < text.size(); ++i)
+        {
+            char c = text[i];
+
+            if (escaped)
+            {
+                escaped = false;
+                continue;
+            }
+
+            if (c == '\\')
+            {
+                if (inString)
+                    escaped = true;
+
+                continue;
+            }
+
+            if (c == '"')
+            {
+                inString = !inString;
+                continue;
+            }
+
+            if (inString)
+                continue;
+
+            if (c == '{')
+            {
+                ++depth;
+            }
+            else if (c == '}' && --depth == 0)
+            {
+                return text.substr(start, i - start + 1);
+            }
+        }
+
+        return "";
+    }
+
+    // Pulls the chapter out of a summariser reply.
+    //
+    // The call sets format=json and the prompt states the required shape, but nothing
+    // here trusts either: on this stack a schema in `format` is silently ignored and the
+    // model can answer with markdown prose. So this degrades - exact shape, then any
+    // string field, then the prose itself with fences stripped - and reports whether the
+    // reply was actually the shape that was asked for. The raw reply is logged either
+    // way, so a bad run is inspectable in SQL without re-running anything.
+    std::string ExtractChapterFromResponse(const std::string& response, bool& parsedOk)
+    {
+        parsedOk = false;
+
         if (response.empty())
             return "";
 
-        try
+        std::string candidate = ExtractJsonObject(response);
+        if (!candidate.empty())
         {
-            nlohmann::json parsed = nlohmann::json::parse(response);
-            if (parsed.is_object() && parsed.contains("chapter") && parsed["chapter"].is_string())
-                return parsed["chapter"].get<std::string>();
-        }
-        catch (const std::exception&)
-        {
-            // Not JSON - fall through to the raw text.
+            try
+            {
+                nlohmann::json parsed = nlohmann::json::parse(candidate);
+                if (parsed.is_object())
+                {
+                    if (parsed.contains("chapter") && parsed["chapter"].is_string())
+                    {
+                        std::string chapter = TrimWhitespace(parsed["chapter"].get<std::string>());
+                        if (!chapter.empty())
+                        {
+                            parsedOk = true;
+                            return chapter;
+                        }
+                    }
+
+                    // Right shape, wrong key name: take the first non-empty string field.
+                    for (auto it = parsed.begin(); it != parsed.end(); ++it)
+                    {
+                        if (!it.value().is_string())
+                            continue;
+
+                        std::string salvaged = TrimWhitespace(it.value().get<std::string>());
+                        if (!salvaged.empty())
+                            return salvaged;
+                    }
+                }
+            }
+            catch (const std::exception&)
+            {
+                // Not parseable - fall through to the prose.
+            }
         }
 
-        if (g_DebugEnabled)
-            LOG_INFO("server.loading", "[Ollama Chat] Memory: summariser response was not schema JSON, using raw text.");
-
-        return response;
+        return StripMarkdownFences(response);
     }
 
     // --------------------------------------------
@@ -400,8 +513,8 @@ bool IsBotMemoryEventEnabled(const std::string& eventType)
     return g_MemoryDisabledEventTypes.find(eventType) == g_MemoryDisabledEventTypes.end();
 }
 
-void RecordBotEvent(Player* bot, const std::string& eventType, uint64_t actorGuid, const std::string& actorName,
-                    const std::string& detailJson, const std::string& coalesceKey)
+void RecordBotEventByGuid(Player* bot, const std::string& eventType, uint64_t actorGuid, const std::string& actorName,
+                          const std::string& detailJson, const std::string& coalesceKey)
 {
     if (!bot || !IsBotMemoryEventEnabled(eventType))
         return;
@@ -478,10 +591,10 @@ void RecordBotEvent(Player* bot, const std::string& eventType, uint64_t actorGui
 void RecordBotEvent(Player* bot, const std::string& eventType, Player* actor,
                     const std::string& detailJson, const std::string& coalesceKey)
 {
-    RecordBotEvent(bot, eventType,
-                   actor ? actor->GetGUID().GetRawValue() : 0,
-                   actor ? actor->GetName() : "",
-                   detailJson, coalesceKey);
+    RecordBotEventByGuid(bot, eventType,
+                         actor ? actor->GetGUID().GetRawValue() : MEMORY_NO_ACTOR,
+                         actor ? actor->GetName() : "",
+                         detailJson, coalesceKey);
 }
 
 void NoteBotDeathCauseRecorded(Player* bot)
@@ -644,10 +757,51 @@ void FlushBotMemoryToDB()
 
 namespace
 {
-    // The schema the model is told to answer with. Without this the shim happily
-    // returns prose wrapped in apologies and the parse fails often enough to matter.
-    const char* CHAPTER_FORMAT_SCHEMA =
-        R"({"type":"object","properties":{"chapter":{"type":"string"}},"required":["chapter"]})";
+    // Plain JSON mode, not a schema.
+    //
+    // MEASURED on this stack (MLX build of nemotron, tested direct on :11436 and through
+    // the shim): a JSON schema in `format` is silently ignored and the reply comes back
+    // as markdown prose, whereas "json" genuinely constrains the model. The required
+    // shape therefore lives in the prompt text, and ExtractChapterFromResponse assumes
+    // nothing about the reply.
+    const char* CHAPTER_FORMAT = "json";
+
+    // Records one summariser call - prompt, raw reply, what was parsed out of it, whether
+    // that parse was the shape asked for, which model, how long it took. Written whether
+    // the call succeeded or failed, because a silent garbage-in-garbage-out run is exactly
+    // the thing that needs to be visible in SQL afterwards.
+    void LogBotMemoryLlmCall(uint64_t botGuid, const char* kind, const std::string& prompt,
+                             const std::string& rawReply, const std::string& parsedText,
+                             bool parsedOk, uint32_t latencyMs, uint64_t itemsConsumed)
+    {
+        if (!g_MemoryLlmLogEnable)
+            return;
+
+        CharacterDatabase.Execute(SafeFormat(
+            "INSERT INTO mod_ollama_chat_bot_memory_llm_log "
+            "(bot_guid, kind, model, latency_ms, items_consumed, parsed_ok, prompt, raw_reply, parsed_text) "
+            "VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {})",
+            botGuid, SqlText(kind), SqlText(g_OllamaModel), latencyMs, itemsConsumed,
+            parsedOk ? 1 : 0, SqlText(SanitizeUTF8(prompt)), SqlText(SanitizeUTF8(rawReply)),
+            SqlText(SanitizeUTF8(parsedText))));
+    }
+
+    // Keeps the newest N rows. The log is a debugging aid, not a permanent record.
+    void TrimBotMemoryLlmLog()
+    {
+        if (!g_MemoryLlmLogEnable || g_MemoryLlmLogKeepRows == 0)
+            return;
+
+        QueryResult cutoff = CharacterDatabase.Query(SafeFormat(
+            "SELECT id FROM mod_ollama_chat_bot_memory_llm_log ORDER BY id DESC LIMIT 1 OFFSET {}",
+            g_MemoryLlmLogKeepRows));
+
+        if (!cutoff)
+            return;
+
+        CharacterDatabase.Execute(SafeFormat(
+            "DELETE FROM mod_ollama_chat_bot_memory_llm_log WHERE id <= {}", (*cutoff)[0].Get<uint64_t>()));
+    }
 
     struct SummarizableBot
     {
@@ -743,13 +897,30 @@ namespace
             fmt::arg("event_count", consumedIds.size()),
             fmt::arg("events", renderedEvents));
 
-        std::string chapter = ExtractChapterFromResponse(QueryOllamaAPIStructured(prompt, CHAPTER_FORMAT_SCHEMA));
+        auto        startedAt = std::chrono::steady_clock::now();
+        std::string rawReply  = QueryOllamaAPIStructured(prompt, CHAPTER_FORMAT);
+        uint32_t    latencyMs = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - startedAt).count());
+
+        bool        parsedOk = false;
+        std::string chapter  = ExtractChapterFromResponse(rawReply, parsedOk);
+
+        LogBotMemoryLlmCall(botGuid, "summarize", prompt, rawReply, chapter, parsedOk, latencyMs, consumedIds.size());
+
         if (chapter.empty())
         {
             LOG_ERROR("server.loading", "[Ollama Chat] Memory: summarisation produced no chapter for bot {}; "
-                                        "leaving its {} events unsummarised for the next pass.",
+                                        "leaving its {} events unsummarised for the next pass. "
+                                        "The prompt and raw reply are in mod_ollama_chat_bot_memory_llm_log.",
                       botGuid, consumedIds.size());
             return;
+        }
+
+        if (!parsedOk)
+        {
+            LOG_ERROR("server.loading", "[Ollama Chat] Memory: summariser for bot {} did not answer with "
+                                        "{{\"chapter\": ...}}; salvaged the prose instead. Raw reply is in "
+                                        "mod_ollama_chat_bot_memory_llm_log.", botGuid);
         }
 
         CharacterDatabase.Execute(SafeFormat(
@@ -843,11 +1014,21 @@ namespace
             fmt::arg("level_end", levelEnd),
             fmt::arg("chapters", renderedChapters));
 
-        std::string compacted = ExtractChapterFromResponse(QueryOllamaAPIStructured(prompt, CHAPTER_FORMAT_SCHEMA));
+        auto        startedAt = std::chrono::steady_clock::now();
+        std::string rawReply  = QueryOllamaAPIStructured(prompt, CHAPTER_FORMAT);
+        uint32_t    latencyMs = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - startedAt).count());
+
+        bool        parsedOk  = false;
+        std::string compacted = ExtractChapterFromResponse(rawReply, parsedOk);
+
+        LogBotMemoryLlmCall(botGuid, "compact", prompt, rawReply, compacted, parsedOk, latencyMs, ids.size());
+
         if (compacted.empty())
         {
             LOG_ERROR("server.loading", "[Ollama Chat] Memory: chapter compaction failed for bot {}; "
-                                        "keeping the existing chapters.", botGuid);
+                                        "keeping the existing chapters. The prompt and raw reply are in "
+                                        "mod_ollama_chat_bot_memory_llm_log.", botGuid);
             return;
         }
 
@@ -887,6 +1068,8 @@ void RunBotMemorySummarizationPass()
         SummarizeOneBot(bot.botGuid);
         CompactChaptersForBot(bot.botGuid);
     }
+
+    TrimBotMemoryLlmLog();
 }
 
 // --------------------------------------------
@@ -1190,7 +1373,7 @@ void MemoryOnKilledByCreature::OnPlayerKilledByCreature(Creature* killer, Player
     detail.Add("creature_level", killer->GetLevel());
 
     // Never coalesced: every death is its own moment, and the coordinates differ.
-    RecordBotEvent(killed, MEMORY_EVENT_DIED, killer->GetGUID().GetRawValue(), killer->GetName(), detail.Dump());
+    RecordBotEventByGuid(killed, MEMORY_EVENT_DIED, killer->GetGUID().GetRawValue(), killer->GetName(), detail.Dump());
 
     // Tells the OnPlayerJustDied fallback that this death already has a cause.
     NoteBotDeathCauseRecorded(killed);

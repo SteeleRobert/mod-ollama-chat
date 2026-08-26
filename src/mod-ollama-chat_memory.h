@@ -99,10 +99,19 @@ private:
 // The single capture API. Records nothing unless `bot` is actually a playerbot and
 // `eventType` is enabled. Cheap: extracts a plain-old-data snapshot and buffers it,
 // the database write happens on the memory worker thread.
-void RecordBotEvent(Player* bot, const std::string& eventType, uint64_t actorGuid, const std::string& actorName,
-                    const std::string& detailJson = "", const std::string& coalesceKey = "");
+//
+// Two spellings rather than an overload pair on purpose: overloading Player* against
+// uint64_t makes every call site that passes a bare 0 or nullptr ambiguous, which is a
+// trap for exactly the one-line-to-add-a-hook use this API exists for.
+//
+// Use RecordBotEvent when the other party is a player (or there is none: pass nullptr).
 void RecordBotEvent(Player* bot, const std::string& eventType, Player* actor,
                     const std::string& detailJson = "", const std::string& coalesceKey = "");
+
+// Use RecordBotEventByGuid when the other party is not a player - a creature, or just a
+// name worth keeping. Pass MEMORY_NO_ACTOR when there is no guid to record.
+void RecordBotEventByGuid(Player* bot, const std::string& eventType, uint64_t actorGuid, const std::string& actorName,
+                          const std::string& detailJson = "", const std::string& coalesceKey = "");
 
 // True when memory is enabled and `eventType` has not been denied in config.
 bool IsBotMemoryEventEnabled(const std::string& eventType);

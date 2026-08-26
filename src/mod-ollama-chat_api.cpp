@@ -22,10 +22,9 @@ std::string ExtractTextBetweenDoubleQuotes(const std::string& response)
 }
 
 // Builds the request body shared by every call into the API.
-// `formatSchema`, when given, is a JSON schema handed to Ollama's `format` parameter so
-// the model is constrained to answer with matching JSON. Left empty the body is exactly
-// what it has always been.
-static nlohmann::json BuildOllamaRequestData(const std::string& prompt, const std::string& formatSchema)
+// `format`, when given, is handed to Ollama's `format` parameter - either the literal
+// "json" or a JSON schema object. Left empty the body is exactly what it has always been.
+static nlohmann::json BuildOllamaRequestData(const std::string& prompt, const std::string& format)
 {
     std::string model = g_OllamaModel;
 
@@ -121,17 +120,31 @@ static nlohmann::json BuildOllamaRequestData(const std::string& prompt, const st
         requestData["hidethinking"] = true;
     }
 
-    if (!formatSchema.empty())
+    if (!format.empty())
     {
-        // Structured output. Ollama accepts either the literal string "json" or a JSON
-        // schema object; a schema is far more reliable than asking for JSON in prose.
-        try
+        // Structured output. Pass "json" for plain JSON mode, or a JSON schema object for
+        // backends that honour one.
+        //
+        // MEASURED on this stack (MLX nemotron, both direct on :11436 and through the
+        // shim): a schema object here is SILENTLY IGNORED and the model answers with
+        // markdown prose. "json" is what actually constrains it. So callers should pass
+        // "json" and put the required shape in the prompt text, and must still parse
+        // defensively. The schema path is kept for backends that do support it.
+        if (format.front() == '{' || format.front() == '[')
         {
-            requestData["format"] = nlohmann::json::parse(formatSchema);
+            try
+            {
+                requestData["format"] = nlohmann::json::parse(format);
+            }
+            catch (const std::exception& e)
+            {
+                LOG_ERROR("server.loading", "[OllamaChat] ERROR: Invalid response format schema, falling back to plain JSON mode. Exception: {}", e.what());
+                requestData["format"] = "json";
+            }
         }
-        catch (const std::exception& e)
+        else
         {
-            LOG_ERROR("server.loading", "[OllamaChat] ERROR: Invalid response format schema, ignoring it. Exception: {}", e.what());
+            requestData["format"] = format;
         }
     }
 
@@ -253,10 +266,10 @@ std::string QueryOllamaAPI(const std::string& prompt)
     return botReply;
 }
 
-// Same call, but constrained to a JSON schema via Ollama's `format` parameter, and with
-// the plain-text post-processing skipped so the JSON reaches the caller intact.
-// Additive: QueryOllamaAPI's behaviour is unchanged.
-std::string QueryOllamaAPIStructured(const std::string& prompt, const std::string& formatSchema)
+// Same call, but with Ollama's `format` parameter set and the plain-text post-processing
+// skipped so the JSON reaches the caller intact. Pass "json" (see BuildOllamaRequestData
+// for why a schema does not work on this stack). Additive: QueryOllamaAPI is unchanged.
+std::string QueryOllamaAPIStructured(const std::string& prompt, const std::string& format)
 {
     static OllamaHttpClient httpClient;
 
@@ -268,7 +281,7 @@ std::string QueryOllamaAPIStructured(const std::string& prompt, const std::strin
 
     std::string url = g_OllamaUrl;
 
-    std::string requestDataStr = BuildOllamaRequestData(prompt, formatSchema).dump();
+    std::string requestDataStr = BuildOllamaRequestData(prompt, format).dump();
     std::string responseBuffer = httpClient.Post(url, requestDataStr);
 
     if (responseBuffer.empty())

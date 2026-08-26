@@ -306,6 +306,8 @@ extern uint32_t    g_MemoryRecencyHalfLifeHours;
 extern float       g_MemoryDefaultRarityWeight;    // weight for event types nobody configured
 extern std::unordered_map<std::string, float> g_MemoryRarityWeights;
 extern std::vector<std::string> g_MemoryDetailSkipKeys;   // detail keys too noisy for a prompt
+extern bool        g_MemoryLlmLogEnable;           // record every summariser call for inspection
+extern uint32_t    g_MemoryLlmLogKeepRows;         // newest N rows kept; 0 keeps everything
 
 // Memory prompt templates
 extern std::string g_MemorySummarizePromptTemplate;

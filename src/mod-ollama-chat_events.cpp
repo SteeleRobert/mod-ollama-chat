@@ -492,8 +492,8 @@ void ChatOnKill::OnPlayerCreatureKill(Player* killer, Creature* victim)
     detail.Add("creature_name", victim->GetName());
     detail.Add("creature_level", victim->GetLevel());
 
-    RecordBotEvent(killer, MEMORY_EVENT_KILLED, victim->GetGUID().GetRawValue(), victim->GetName(), detail.Dump(),
-                   SafeFormat("{}:{}", victim->GetEntry(), killer->GetZoneId()));
+    RecordBotEventByGuid(killer, MEMORY_EVENT_KILLED, victim->GetGUID().GetRawValue(), victim->GetName(), detail.Dump(),
+                         SafeFormat("{}:{}", victim->GetEntry(), killer->GetZoneId()));
 }
 
 void ChatOnKill::OnPlayerPVPKill(Player* killer, Player* killed)
@@ -536,8 +536,8 @@ void ChatOnKill::OnPlayerCreatureKilledByPet(Player* owner, Creature* victim)
     detail.Add("creature_level", victim->GetLevel());
     detail.Add("by", "pet");
 
-    RecordBotEvent(owner, MEMORY_EVENT_PET_KILLED, victim->GetGUID().GetRawValue(), victim->GetName(), detail.Dump(),
-                   SafeFormat("{}:{}", victim->GetEntry(), owner->GetZoneId()));
+    RecordBotEventByGuid(owner, MEMORY_EVENT_PET_KILLED, victim->GetGUID().GetRawValue(), victim->GetName(), detail.Dump(),
+                         SafeFormat("{}:{}", victim->GetEntry(), owner->GetZoneId()));
 }
 
 ChatOnLoot::ChatOnLoot() : PlayerScript("ChatOnLoot") {}
@@ -561,8 +561,8 @@ void ChatOnLoot::OnPlayerStoreNewItem(Player* player, Item* item, uint32 /*count
         detail.Add("item_name", item->GetTemplate()->Name1);
         detail.Add("quality", item->GetTemplate()->Quality);
 
-        RecordBotEvent(player, MEMORY_EVENT_GOT_ITEM, MEMORY_NO_ACTOR, item->GetTemplate()->Name1, detail.Dump(),
-                       SafeFormat("{}:{}", item->GetTemplate()->ItemId, player->GetZoneId()));
+        RecordBotEventByGuid(player, MEMORY_EVENT_GOT_ITEM, MEMORY_NO_ACTOR, item->GetTemplate()->Name1, detail.Dump(),
+                             SafeFormat("{}:{}", item->GetTemplate()->ItemId, player->GetZoneId()));
     }
 
     // Guild-specific gear events
@@ -602,7 +602,7 @@ void ChatOnDeath::OnPlayerJustDied(Player* player)
         BotMemoryDetail detail;
         detail.Add("cause", "environment");
 
-        RecordBotEvent(player, MEMORY_EVENT_DIED, MEMORY_NO_ACTOR, "", detail.Dump());
+        RecordBotEvent(player, MEMORY_EVENT_DIED, nullptr, detail.Dump());
     }
 }
 
@@ -621,7 +621,7 @@ void ChatOnQuest::OnPlayerCompleteQuest(Player* player, Quest const* quest)
     questDetail.Add("quest_title", quest->GetTitle());
     questDetail.Add("quest_level", quest->GetQuestLevel());
 
-    RecordBotEvent(player, MEMORY_EVENT_QUEST_DONE, MEMORY_NO_ACTOR, quest->GetTitle(), questDetail.Dump());
+    RecordBotEventByGuid(player, MEMORY_EVENT_QUEST_DONE, MEMORY_NO_ACTOR, quest->GetTitle(), questDetail.Dump());
 
     // Guild-specific dungeon completion events
     if (player->GetGuild() && g_EnableGuildEventChatter && !g_GuildEventTypeDungeonComplete.empty())
@@ -654,7 +654,7 @@ void ChatOnLearn::OnPlayerLearnSpell(Player* player, uint32 spellID)
     detail.Add("spell_id", spellID);
     detail.Add("spell_name", spellName);
 
-    RecordBotEvent(player, MEMORY_EVENT_LEARNED_SPELL, MEMORY_NO_ACTOR, "", detail.Dump(),
+    RecordBotEvent(player, MEMORY_EVENT_LEARNED_SPELL, nullptr, detail.Dump(),
                    SafeFormat("trainer:{}", player->GetZoneId()));
 }
 
@@ -717,7 +717,7 @@ void ChatOnLevelUp::OnPlayerLevelChanged(Player* player, uint8 oldLevel)
     levelDetail.Add("new_level", player->GetLevel());
     levelDetail.Add("old_level", oldLevel);
 
-    RecordBotEvent(player, MEMORY_EVENT_LEVELED_UP, MEMORY_NO_ACTOR, "", levelDetail.Dump());
+    RecordBotEvent(player, MEMORY_EVENT_LEVELED_UP, nullptr, levelDetail.Dump());
 
     // Guild-specific level up events
     if (player->GetGuild() && g_EnableGuildEventChatter && !g_GuildEventTypeLevelUp.empty())
@@ -741,7 +741,7 @@ void ChatOnAchievement::OnPlayerCompleteAchievement(Player* player, AchievementE
     achievementDetail.Add("achievement_id", achievement->ID);
     achievementDetail.Add("achievement_name", achievement->name[0]);
 
-    RecordBotEvent(player, MEMORY_EVENT_ACHIEVEMENT, MEMORY_NO_ACTOR, achievement->name[0], achievementDetail.Dump());
+    RecordBotEventByGuid(player, MEMORY_EVENT_ACHIEVEMENT, MEMORY_NO_ACTOR, achievement->name[0], achievementDetail.Dump());
 
     // Guild-specific achievement event for real players only
     if (player->GetGuild() && g_EnableGuildEventChatter && !g_GuildEventTypeGuildAchievement.empty())

@@ -42,3 +42,30 @@ CREATE TABLE IF NOT EXISTS `mod_ollama_chat_bot_biography` (
     PRIMARY KEY (`id`),
     KEY `idx_bot_period` (`bot_guid`, `period_end`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Every summariser call, whether it worked or not: the prompt that went out, the raw
+-- reply that came back, what was parsed out of it, and whether that parse was the shape
+-- the prompt asked for.
+--
+-- This exists because a schema in Ollama's `format` parameter is silently ignored on this
+-- stack - the model answers with markdown prose and the chapter quietly becomes garbage.
+-- Without the raw reply in a table, that failure is invisible. With it, `SELECT * FROM
+-- mod_ollama_chat_bot_memory_llm_log WHERE parsed_ok = 0` is the whole diagnosis.
+-- (Same idea as mod_ollama_bot_buddy_journal.)
+
+CREATE TABLE IF NOT EXISTS `mod_ollama_chat_bot_memory_llm_log` (
+    `id`             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `bot_guid`       BIGINT UNSIGNED NOT NULL,
+    `created_at`     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `kind`           VARCHAR(32) NOT NULL COMMENT 'summarize, compact, ...',
+    `model`          VARCHAR(128) NULL,
+    `latency_ms`     INT UNSIGNED NOT NULL DEFAULT 0,
+    `items_consumed` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'events for summarize, chapters for compact',
+    `parsed_ok`      TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 = reply really was {"chapter": "..."}',
+    `prompt`         MEDIUMTEXT NULL,
+    `raw_reply`      MEDIUMTEXT NULL COMMENT 'exactly what the model returned, unprocessed',
+    `parsed_text`    TEXT NULL COMMENT 'what was used as the chapter, salvaged or otherwise',
+    PRIMARY KEY (`id`),
+    KEY `idx_bot_created` (`bot_guid`, `created_at`),
+    KEY `idx_parsed_ok` (`parsed_ok`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

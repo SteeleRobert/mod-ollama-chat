@@ -1059,6 +1059,27 @@ OllamaChat.Memory.RarityWeights = "killed:1,pet_killed:1,used_object:1,learned_s
 #     Default:     4.0
 OllamaChat.Memory.DefaultRarityWeight = 4.0
 
+# OllamaChat.Memory.LlmLogEnable
+#     Description: Record every summarisation call - the prompt sent, the raw reply the
+#                  model returned, what was parsed out of it, whether that parse was the
+#                  shape the prompt asked for, plus model name and latency - in
+#                  mod_ollama_chat_bot_memory_llm_log.
+#
+#                  Worth leaving on. A JSON schema in Ollama's `format` parameter is
+#                  silently ignored on this stack (measured: MLX nemotron, both direct and
+#                  through the shim), so the model can answer with markdown prose and the
+#                  chapter quietly becomes garbage. With this table,
+#                    SELECT * FROM mod_ollama_chat_bot_memory_llm_log WHERE parsed_ok = 0;
+#                  is the whole diagnosis, with no need to re-run anything.
+#     Default:     1 (true)
+OllamaChat.Memory.LlmLogEnable = 1
+
+# OllamaChat.Memory.LlmLogKeepRows
+#     Description: How many of the newest log rows to keep; older ones are deleted after
+#                  each summarisation pass. 0 keeps everything.
+#     Default:     1000
+OllamaChat.Memory.LlmLogKeepRows = 1000
+
 # OllamaChat.Memory.DetailSkipKeys
 #     Description: Comma-separated list of keys in an event's detail payload that are too
 #                  noisy to put in front of the model - raw database ids, mostly. Every
@@ -1108,9 +1129,14 @@ OllamaChat.Memory.DetailSkipKeys = "creature_entry,quest_id,item_id,spell_id,ach
 # OllamaChat.Memory.SpeakerHistoryTemplate = "What you remember doing with {player_name}: {summary}"
 
 # OllamaChat.Memory.SummarizePromptTemplate
-#     Description: Prompt used to turn a batch of events into one biography chapter. The
-#                  call sends Ollama's `format` parameter with a {"chapter": string} schema,
-#                  so the model is constrained to answer with matching JSON.
+#     Description: Prompt used to turn a batch of events into one biography chapter.
+#                  The call sets Ollama's `format` parameter to "json" - NOT a schema; a
+#                  schema is silently ignored on this stack and the model answers with
+#                  markdown prose instead. The required shape therefore has to be stated
+#                  in the prompt text itself, so any replacement must keep a line like
+#                  'Reply with exactly {"chapter": "..."} and nothing else'. The parser
+#                  degrades gracefully if the model ignores it anyway, and the raw reply
+#                  is kept in mod_ollama_chat_bot_memory_llm_log either way.
 #     Placeholders (named): {bot_name} {level_start} {level_end} {event_count} {events}
 # OllamaChat.Memory.SummarizePromptTemplate = "..."
 
