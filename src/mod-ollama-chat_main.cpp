@@ -4,6 +4,7 @@
 #include "mod-ollama-chat_events.h"
 #include "mod-ollama-chat_command.h"
 #include "mod-ollama-chat_rag.h"
+#include "mod-ollama-chat_memory.h"
 #include "Log.h"
 
 void Addmod_ollama_chatScripts()
@@ -23,5 +24,11 @@ void Addmod_ollama_chatScripts()
     new ChatOnLevelUp();
     new ChatOnAchievement();
     new ChatOnGameObjectUse();
+
+    LOG_INFO("server.loading", "[Ollama Chat] Registering mod-ollama-chat memory hooks.");
+    new MemoryOnCombat();
+    new MemoryOnKilledByCreature();
+    new MemoryOnGroup();
+
     new OllamaChatConfigCommand();
 }

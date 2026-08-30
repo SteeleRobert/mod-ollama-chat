@@ -7,6 +7,11 @@
 
 std::string QueryOllamaAPI(const std::string& prompt);
 
+// Same call with Ollama's `format` parameter set - pass "json", or a JSON schema object
+// for a backend that honours one. Returns the model's raw reply, unprocessed, so the
+// caller can parse it defensively and keep the original for inspection.
+std::string QueryOllamaAPIStructured(const std::string& prompt, const std::string& format);
+
 // Checks if an API response is valid (not an error message)
 bool IsValidAPIResponse(const std::string& response);
 

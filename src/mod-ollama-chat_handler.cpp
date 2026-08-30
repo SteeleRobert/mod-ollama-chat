@@ -30,6 +30,7 @@
 #include "mod-ollama-chat_config.h"
 #include "mod-ollama-chat-utilities.h"
 #include "mod-ollama-chat_sentiment.h"
+#include "mod-ollama-chat_memory.h"
 #include "mod-ollama-chat_rag.h"
 #include <iomanip>
 #include "SpellMgr.h"
@@ -462,38 +463,48 @@ void ProcessBotChatMessage(Player* bot, const std::string& msg, ChatChannelSourc
 
 std::string GetBotHistoryPrompt(uint64_t botGuid, uint64_t playerGuid, std::string playerMessage)
 {
-    if(!g_EnableChatHistory)
+    Player* bot = ObjectAccessor::FindPlayer(ObjectGuid(botGuid));
+
+    // Episodic memory first: who the bot is, the chapters of its life so far and the
+    // handful of recent events worth mentioning. Gated on its own toggle rather than on
+    // the chat-history one, so either can be run without the other.
+    std::string result = GetBotMemoryPrompt(bot);
+
+    if (g_EnableChatHistory)
     {
-        return "";
+        std::lock_guard<std::mutex> lock(g_ConversationHistoryMutex);
+
+        const auto botIt = g_BotConversationHistory.find(botGuid);
+        if (botIt != g_BotConversationHistory.end())
+        {
+            const auto playerIt = botIt->second.find(playerGuid);
+            if (playerIt != botIt->second.end())
+            {
+                Player* player = ObjectAccessor::FindPlayer(ObjectGuid(playerGuid));
+                std::string playerName = player ? player->GetName() : "The player";
+
+                result += SafeFormat(g_ChatHistoryHeaderTemplate, fmt::arg("player_name", playerName));
+
+                for (const auto& entry : playerIt->second) {
+                    result += SafeFormat(g_ChatHistoryLineTemplate,
+                        fmt::arg("player_name", playerName),
+                        fmt::arg("player_message", entry.first),
+                        fmt::arg("bot_reply", entry.second)
+                    );
+                }
+
+                result += SafeFormat(g_ChatHistoryFooterTemplate,
+                    fmt::arg("player_name", playerName),
+                    fmt::arg("player_message", playerMessage)
+                );
+            }
+        }
     }
-    
-    std::lock_guard<std::mutex> lock(g_ConversationHistoryMutex);
 
-    std::string result;
-    const auto botIt = g_BotConversationHistory.find(botGuid);
-    if (botIt == g_BotConversationHistory.end())
-        return result;
-    const auto playerIt = botIt->second.find(playerGuid);
-    if (playerIt == botIt->second.end())
-        return result;
-
-    Player* player = ObjectAccessor::FindPlayer(ObjectGuid(playerGuid));
-    std::string playerName = player ? player->GetName() : "The player";
-
-    result += SafeFormat(g_ChatHistoryHeaderTemplate, fmt::arg("player_name", playerName));
-
-    for (const auto& entry : playerIt->second) {
-        result += SafeFormat(g_ChatHistoryLineTemplate,
-            fmt::arg("player_name", playerName),
-            fmt::arg("player_message", entry.first),
-            fmt::arg("bot_reply", entry.second)
-        );
-    }
-
-    result += SafeFormat(g_ChatHistoryFooterTemplate,
-        fmt::arg("player_name", playerName),
-        fmt::arg("player_message", playerMessage)
-    );
+    // Last, closest to the message being answered: what the bot remembers *doing* with
+    // this particular person. Duels, fights and groups survive a restart; chat logs of
+    // a pair that never spoke do not.
+    result += GetBotSpeakerMemoryLine(bot, playerGuid);
 
     return result;
 }

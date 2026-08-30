@@ -2,6 +2,7 @@
 #include "mod-ollama-chat_config.h"
 #include "mod-ollama-chat_handler.h"
 #include "mod-ollama-chat_sentiment.h"
+#include "mod-ollama-chat_memory.h"
 #include "Log.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -59,6 +60,9 @@ void OllamaBotRandomChatter::OnUpdate(uint32 diff)
             g_LastSentimentSaveTime = now;
         }
     }
+
+    // Flush buffered bot memory and run the biography summariser when either is due.
+    BotMemoryUpdate();
 
     if (!g_EnableRandomChatter)
         return;

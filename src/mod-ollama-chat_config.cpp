@@ -1,6 +1,7 @@
 #include "mod-ollama-chat_config.h"
 #include "mod-ollama-chat_sentiment.h"
 #include "mod-ollama-chat_rag.h"
+#include "mod-ollama-chat_memory.h"
 #include "Config.h"
 #include "Log.h"
 #include "mod-ollama-chat_api.h"
@@ -138,6 +139,42 @@ std::string g_SentimentPromptTemplate = "Your relationship sentiment with {playe
 
 // In-memory sentiment storage and mutex
 std::unordered_map<uint64_t, std::unordered_map<uint64_t, float>> g_BotPlayerSentiments;
+
+// --------------------------------------------
+// Episodic Bot Memory
+// --------------------------------------------
+bool        g_MemoryEnable                = true;
+bool        g_MemoryEnableSummarization   = true;
+std::unordered_set<std::string> g_MemoryDisabledEventTypes;
+uint32_t    g_MemoryCoalesceWindowSec     = 900;
+uint32_t    g_MemoryLootQualityMin        = 2;      // ITEM_QUALITY_UNCOMMON
+uint32_t    g_MemoryAttackerDedupeSec     = 600;
+uint32_t    g_MemoryDeathCauseGraceSec    = 30;
+uint32_t    g_MemoryFlushIntervalSec      = 120;
+uint32_t    g_MemorySummarizeThreshold    = 40;
+uint32_t    g_MemorySummarizeIntervalSec  = 600;
+uint32_t    g_MemorySummarizeMaxAgeHours  = 24;
+uint32_t    g_MemorySummarizeMaxEvents    = 200;
+uint32_t    g_MemorySummarizeBotsPerPass  = 3;
+uint32_t    g_MemoryMaxChapters           = 10;
+uint32_t    g_MemoryRetrievalChapters     = 3;
+uint32_t    g_MemoryRetrievalEvents       = 8;
+uint32_t    g_MemorySpeakerHistoryEvents  = 3;
+uint32_t    g_MemoryRecencyHalfLifeHours  = 24;
+float       g_MemoryDefaultRarityWeight   = 4.0f;
+std::unordered_map<std::string, float> g_MemoryRarityWeights;
+std::vector<std::string> g_MemoryDetailSkipKeys;
+bool        g_MemoryLlmLogEnable          = true;
+uint32_t    g_MemoryLlmLogKeepRows        = 1000;
+
+std::string g_MemorySummarizePromptTemplate;
+std::string g_MemoryCompactPromptTemplate;
+std::string g_MemoryIdentityTemplate;
+std::string g_MemoryChapterHeaderTemplate;
+std::string g_MemoryChapterLineTemplate;
+std::string g_MemoryEventHeaderTemplate;
+std::string g_MemoryEventLineTemplate;
+std::string g_MemorySpeakerHistoryTemplate;
 std::mutex g_SentimentMutex;
 time_t g_LastSentimentSaveTime = 0;
 
@@ -499,6 +536,84 @@ void LoadOllamaChatConfig()
     g_TypingSimulationBaseDelay       = sConfigMgr->GetOption<uint32_t>("OllamaChat.TypingSimulationBaseDelay", 1000);
     g_TypingSimulationDelayPerChar    = sConfigMgr->GetOption<uint32_t>("OllamaChat.TypingSimulationDelayPerChar", 250);
 
+    // Episodic Bot Memory
+    g_MemoryEnable                    = sConfigMgr->GetOption<bool>("OllamaChat.Memory.Enable", true);
+    g_MemoryEnableSummarization       = sConfigMgr->GetOption<bool>("OllamaChat.Memory.EnableSummarization", true);
+    g_MemoryCoalesceWindowSec         = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.CoalesceWindowSec", 900);
+    g_MemoryLootQualityMin            = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.LootQualityMin", 2);
+    g_MemoryAttackerDedupeSec         = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.AttackerDedupeSec", 600);
+    g_MemoryDeathCauseGraceSec        = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.DeathCauseGraceSec", 30);
+    g_MemoryFlushIntervalSec          = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.FlushIntervalSec", 120);
+    g_MemorySummarizeThreshold        = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.SummarizeThreshold", 40);
+    g_MemorySummarizeIntervalSec      = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.SummarizeIntervalSec", 600);
+    g_MemorySummarizeMaxAgeHours      = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.SummarizeMaxAgeHours", 24);
+    g_MemorySummarizeMaxEvents        = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.SummarizeMaxEvents", 200);
+    g_MemorySummarizeBotsPerPass      = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.SummarizeBotsPerPass", 3);
+    g_MemoryMaxChapters               = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.MaxChapters", 10);
+    g_MemoryRetrievalChapters         = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.RetrievalChapters", 3);
+    g_MemoryRetrievalEvents           = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.RetrievalEvents", 8);
+    g_MemorySpeakerHistoryEvents      = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.SpeakerHistoryEvents", 3);
+    g_MemoryRecencyHalfLifeHours      = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.RecencyHalfLifeHours", 24);
+    g_MemoryDefaultRarityWeight       = sConfigMgr->GetOption<float>("OllamaChat.Memory.DefaultRarityWeight", 4.0f);
+    g_MemoryLlmLogEnable              = sConfigMgr->GetOption<bool>("OllamaChat.Memory.LlmLogEnable", true);
+    g_MemoryLlmLogKeepRows            = sConfigMgr->GetOption<uint32_t>("OllamaChat.Memory.LlmLogKeepRows", 1000);
+
+    g_MemorySummarizePromptTemplate   = sConfigMgr->GetOption<std::string>("OllamaChat.Memory.SummarizePromptTemplate",
+        "You are writing the diary of {bot_name}, an adventurer in World of Warcraft. Between level {level_start} and level {level_end} these {event_count} things happened to them, oldest first:\n{events}\nWrite two to four sentences of first-person prose summarising this stretch of their life. Dwell on whatever is unusual, dramatic or personal; ignore raw numeric ids. Reply with exactly {{\"chapter\": \"your prose here\"}} and nothing else - no markdown, no code fence, no commentary.");
+    g_MemoryCompactPromptTemplate     = sConfigMgr->GetOption<std::string>("OllamaChat.Memory.CompactPromptTemplate",
+        "These are the earliest diary chapters of {bot_name}, covering level {level_start} to level {level_end}:\n{chapters}\nCondense them into a single 'early life' chapter of three to five sentences that keeps the most memorable moments and lets the rest fade. Reply with exactly {{\"chapter\": \"your prose here\"}} and nothing else - no markdown, no code fence, no commentary.");
+
+    g_MemoryIdentityTemplate          = sConfigMgr->GetOption<std::string>("OllamaChat.Memory.IdentityTemplate",
+        "You are {bot_name}, level {bot_level}, currently in {bot_zone}. What follows is what you personally remember of your own life.\n");
+    g_MemoryChapterHeaderTemplate     = sConfigMgr->GetOption<std::string>("OllamaChat.Memory.ChapterHeaderTemplate",
+        "Your life so far:\n");
+    g_MemoryChapterLineTemplate       = sConfigMgr->GetOption<std::string>("OllamaChat.Memory.ChapterLineTemplate",
+        "- {chapter}\n");
+    g_MemoryEventHeaderTemplate       = sConfigMgr->GetOption<std::string>("OllamaChat.Memory.EventHeaderTemplate",
+        "Things that have happened to you recently:\n");
+    g_MemoryEventLineTemplate         = sConfigMgr->GetOption<std::string>("OllamaChat.Memory.EventLineTemplate",
+        "- {when}: {description}\n");
+    g_MemorySpeakerHistoryTemplate    = sConfigMgr->GetOption<std::string>("OllamaChat.Memory.SpeakerHistoryTemplate",
+        "What you remember doing with {player_name}: {summary}\n");
+
+    // Deny-list of event types. Anything not named here is captured, including types
+    // added later, so a new capture point needs no config change to start working.
+    g_MemoryDisabledEventTypes.clear();
+    for (const std::string& type : SplitString(sConfigMgr->GetOption<std::string>("OllamaChat.Memory.Disabled", ""), ','))
+    {
+        if (!type.empty())
+            g_MemoryDisabledEventTypes.insert(type);
+    }
+
+    // Named toggle for the one type that fires often enough to want its own switch.
+    if (!sConfigMgr->GetOption<bool>("OllamaChat.Memory.CaptureLearnedSpell", true))
+        g_MemoryDisabledEventTypes.insert(MEMORY_EVENT_LEARNED_SPELL);
+
+    // Rarity weights: "type:weight,type:weight". Unlisted types fall back to
+    // OllamaChat.Memory.DefaultRarityWeight rather than being dropped.
+    g_MemoryRarityWeights.clear();
+    for (const std::string& pair : SplitString(sConfigMgr->GetOption<std::string>("OllamaChat.Memory.RarityWeights",
+            "killed:1,pet_killed:1,used_object:1,learned_spell:2,duel_requested:3,duel_started:3,quest_done:4,"
+            "got_item:5,leveled_up:6,grouped_with:6,attacked_by:7,duel_won:7,duel_lost:7,achievement:8,"
+            "killed_player:8,died:10"), ','))
+    {
+        size_t separator = pair.find(':');
+        if (separator == std::string::npos || separator == 0)
+            continue;
+
+        try
+        {
+            g_MemoryRarityWeights[pair.substr(0, separator)] = std::stof(pair.substr(separator + 1));
+        }
+        catch (const std::exception&)
+        {
+            LOG_ERROR("server.loading", "[Ollama Chat] Invalid memory rarity weight: {}", pair);
+        }
+    }
+
+    g_MemoryDetailSkipKeys = SplitString(sConfigMgr->GetOption<std::string>("OllamaChat.Memory.DetailSkipKeys",
+        "creature_entry,quest_id,item_id,spell_id,achievement_id,attacker_class"), ',');
+
     g_EventTypeDefeated           = sConfigMgr->GetOption<std::string>("OllamaChat.EventTypeDefeated", "");
     g_EventTypeDefeatedPlayer     = sConfigMgr->GetOption<std::string>("OllamaChat.EventTypeDefeatedPlayer", "");
     g_EventTypePetDefeated        = sConfigMgr->GetOption<std::string>("OllamaChat.EventTypePetDefeated", "");
@@ -718,6 +833,7 @@ void OllamaChatConfigWorldScript::OnStartup()
     LoadBotPersonalityList();
     LoadBotConversationHistoryFromDB();
     InitializeSentimentTracking();
+    InitializeBotMemory();
 
     // Initialize RAG system if enabled
     if (g_EnableRAG) {
@@ -737,6 +853,8 @@ void OllamaChatConfigWorldScript::OnStartup()
 
 void OllamaChatConfigWorldScript::OnShutdown()
 {
+    ShutdownBotMemory();
+
     // Clean up RAG system
     if (g_RAGSystem) {
         delete g_RAGSystem;

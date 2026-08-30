@@ -5,6 +5,7 @@
 #include "mod-ollama-chat-utilities.h"
 #include "mod-ollama-chat_personality.h"
 #include "mod-ollama-chat_sentiment.h"
+#include "mod-ollama-chat_memory.h"
 #include "Player.h"
 #include "ObjectAccessor.h"
 #include "Guild.h"
@@ -483,6 +484,16 @@ void ChatOnKill::OnPlayerCreatureKill(Player* killer, Creature* victim)
         return;
     }
     eventChatter.DispatchGameEvent(killer, g_EventTypeDefeated, victim->GetName());
+
+    // Memory is captured alongside the chatter, never inside it: DispatchGameEvent
+    // early-returns on the chatter toggles and rolls chance dice, memory must not.
+    BotMemoryDetail detail;
+    detail.Add("creature_entry", victim->GetEntry());
+    detail.Add("creature_name", victim->GetName());
+    detail.Add("creature_level", victim->GetLevel());
+
+    RecordBotEventByGuid(killer, MEMORY_EVENT_KILLED, victim->GetGUID().GetRawValue(), victim->GetName(), detail.Dump(),
+                         SafeFormat("{}:{}", victim->GetEntry(), killer->GetZoneId()));
 }
 
 void ChatOnKill::OnPlayerPVPKill(Player* killer, Player* killed)
@@ -492,6 +503,23 @@ void ChatOnKill::OnPlayerPVPKill(Player* killer, Player* killed)
         return;
     }
     eventChatter.DispatchGameEvent(killer, g_EventTypeDefeatedPlayer, killed->GetName());
+
+    BotMemoryDetail killDetail;
+    killDetail.Add("victim_level", killed->GetLevel());
+    killDetail.Add("victim_faction", killed->GetTeamId() == TEAM_ALLIANCE ? "Alliance" : "Horde");
+
+    // Never coalesced: killing a player is always its own moment.
+    RecordBotEvent(killer, MEMORY_EVENT_KILLED_PLAYER, killed, killDetail.Dump());
+
+    // The other half of the same moment, from the loser's side. Recording it here also
+    // gives the death a cause, which OnPlayerJustDied on its own never has.
+    BotMemoryDetail deathDetail;
+    deathDetail.Add("cause", "player");
+    deathDetail.Add("killer_level", killer->GetLevel());
+    deathDetail.Add("killer_faction", killer->GetTeamId() == TEAM_ALLIANCE ? "Alliance" : "Horde");
+
+    RecordBotEvent(killed, MEMORY_EVENT_DIED, killer, deathDetail.Dump());
+    NoteBotDeathCauseRecorded(killed);
 }
 
 void ChatOnKill::OnPlayerCreatureKilledByPet(Player* owner, Creature* victim)
@@ -501,6 +529,15 @@ void ChatOnKill::OnPlayerCreatureKilledByPet(Player* owner, Creature* victim)
         return;
     }
     eventChatter.DispatchGameEvent(owner, g_EventTypePetDefeated, victim->GetName());
+
+    BotMemoryDetail detail;
+    detail.Add("creature_entry", victim->GetEntry());
+    detail.Add("creature_name", victim->GetName());
+    detail.Add("creature_level", victim->GetLevel());
+    detail.Add("by", "pet");
+
+    RecordBotEventByGuid(owner, MEMORY_EVENT_PET_KILLED, victim->GetGUID().GetRawValue(), victim->GetName(), detail.Dump(),
+                         SafeFormat("{}:{}", victim->GetEntry(), owner->GetZoneId()));
 }
 
 ChatOnLoot::ChatOnLoot() : PlayerScript("ChatOnLoot") {}
@@ -515,7 +552,19 @@ void ChatOnLoot::OnPlayerStoreNewItem(Player* player, Item* item, uint32 /*count
     {
         eventChatter.DispatchGameEvent(player, g_EventTypeGotItem, item->GetTemplate()->Name1);
     }
-    
+
+    // Memory keeps its own quality floor so it can be tuned without changing chatter.
+    if (item->GetTemplate()->Quality >= g_MemoryLootQualityMin)
+    {
+        BotMemoryDetail detail;
+        detail.Add("item_id", item->GetTemplate()->ItemId);
+        detail.Add("item_name", item->GetTemplate()->Name1);
+        detail.Add("quality", item->GetTemplate()->Quality);
+
+        RecordBotEventByGuid(player, MEMORY_EVENT_GOT_ITEM, MEMORY_NO_ACTOR, item->GetTemplate()->Name1, detail.Dump(),
+                             SafeFormat("{}:{}", item->GetTemplate()->ItemId, player->GetZoneId()));
+    }
+
     // Guild-specific gear events
     if (player->GetGuild() && g_EnableGuildEventChatter)
     {
@@ -544,6 +593,17 @@ void ChatOnDeath::OnPlayerJustDied(Player* player)
         return;
     }
     eventChatter.DispatchGameEvent(player, g_EventTypeDied, "");
+
+    // This fires a tick after the kill hooks, so a death that already had its cause
+    // recorded (creature or player) is skipped here. What is left is everything the
+    // core cannot attribute: falling, drowning, lava, fatigue.
+    if (!ConsumeBotDeathCauseNote(player))
+    {
+        BotMemoryDetail detail;
+        detail.Add("cause", "environment");
+
+        RecordBotEvent(player, MEMORY_EVENT_DIED, nullptr, detail.Dump());
+    }
 }
 
 ChatOnQuest::ChatOnQuest() : PlayerScript("ChatOnQuest") {}
@@ -555,7 +615,14 @@ void ChatOnQuest::OnPlayerCompleteQuest(Player* player, Quest const* quest)
         return;
     }
     eventChatter.DispatchGameEvent(player, g_EventTypeCompletedQuest, quest->GetTitle());
-    
+
+    BotMemoryDetail questDetail;
+    questDetail.Add("quest_id", quest->GetQuestId());
+    questDetail.Add("quest_title", quest->GetTitle());
+    questDetail.Add("quest_level", quest->GetQuestLevel());
+
+    RecordBotEventByGuid(player, MEMORY_EVENT_QUEST_DONE, MEMORY_NO_ACTOR, quest->GetTitle(), questDetail.Dump());
+
     // Guild-specific dungeon completion events
     if (player->GetGuild() && g_EnableGuildEventChatter && !g_GuildEventTypeDungeonComplete.empty())
     {
@@ -577,14 +644,18 @@ void ChatOnLearn::OnPlayerLearnSpell(Player* player, uint32 spellID)
         return;
     }
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellID);
-    if (spellInfo)
-    {
-        eventChatter.DispatchGameEvent(player, g_EventTypeLearnedSpell, spellInfo->SpellName[0]);
-    }
-    else
-    {
-        eventChatter.DispatchGameEvent(player, g_EventTypeLearnedSpell, std::to_string(spellID));
-    }
+    std::string spellName = spellInfo && spellInfo->SpellName[0] ? spellInfo->SpellName[0] : std::to_string(spellID);
+
+    eventChatter.DispatchGameEvent(player, g_EventTypeLearnedSpell, spellName);
+
+    // Coalesced on the zone rather than on the spell, so a whole trainer visit collapses
+    // into a single "learned_spell x7" row instead of seven rows of noise.
+    BotMemoryDetail detail;
+    detail.Add("spell_id", spellID);
+    detail.Add("spell_name", spellName);
+
+    RecordBotEvent(player, MEMORY_EVENT_LEARNED_SPELL, nullptr, detail.Dump(),
+                   SafeFormat("trainer:{}", player->GetZoneId()));
 }
 
 ChatOnDuel::ChatOnDuel() : PlayerScript("ChatOnDuel") {}
@@ -596,6 +667,8 @@ void ChatOnDuel::OnPlayerDuelRequest(Player* target, Player* challenger)
         return;
     }
     eventChatter.DispatchGameEvent(challenger, g_EventTypeRequestedDuel, target->GetName());
+
+    RecordBotEvent(challenger, MEMORY_EVENT_DUEL_REQUESTED, target, "");
 }
 
 void ChatOnDuel::OnPlayerDuelStart(Player* player1, Player* player2)
@@ -605,6 +678,10 @@ void ChatOnDuel::OnPlayerDuelStart(Player* player1, Player* player2)
         return;
     }
     eventChatter.DispatchGameEvent(player1, g_EventTypeStartedDueling, player2->GetName());
+
+    // A duel is mutual, so both sides remember it.
+    RecordBotEvent(player1, MEMORY_EVENT_DUEL_STARTED, player2, "");
+    RecordBotEvent(player2, MEMORY_EVENT_DUEL_STARTED, player1, "");
 }
 
 void ChatOnDuel::OnPlayerDuelEnd(Player* winner, Player* loser, DuelCompleteType /*type*/)
@@ -614,18 +691,34 @@ void ChatOnDuel::OnPlayerDuelEnd(Player* winner, Player* loser, DuelCompleteType
         return;
     }
     eventChatter.DispatchGameEvent(winner, g_EventTypeWonDuel, loser->GetName());
+
+    // Both rows, so "you beat me last week" works from either end of the duel.
+    BotMemoryDetail winnerDetail;
+    winnerDetail.Add("opponent_level", loser->GetLevel());
+
+    BotMemoryDetail loserDetail;
+    loserDetail.Add("opponent_level", winner->GetLevel());
+
+    RecordBotEvent(winner, MEMORY_EVENT_DUEL_WON, loser, winnerDetail.Dump());
+    RecordBotEvent(loser, MEMORY_EVENT_DUEL_LOST, winner, loserDetail.Dump());
 }
 
 ChatOnLevelUp::ChatOnLevelUp() : PlayerScript("ChatOnLevelUp") {}
 
-void ChatOnLevelUp::OnPlayerLevelChanged(Player* player, uint8 /*oldLevel*/)
+void ChatOnLevelUp::OnPlayerLevelChanged(Player* player, uint8 oldLevel)
 {
     if (!player)
     {
         return;
     }
     eventChatter.DispatchGameEvent(player, g_EventTypeLeveledUp, std::to_string(player->GetLevel()));
-    
+
+    BotMemoryDetail levelDetail;
+    levelDetail.Add("new_level", player->GetLevel());
+    levelDetail.Add("old_level", oldLevel);
+
+    RecordBotEvent(player, MEMORY_EVENT_LEVELED_UP, nullptr, levelDetail.Dump());
+
     // Guild-specific level up events
     if (player->GetGuild() && g_EnableGuildEventChatter && !g_GuildEventTypeLevelUp.empty())
     {
@@ -643,6 +736,12 @@ void ChatOnAchievement::OnPlayerCompleteAchievement(Player* player, AchievementE
         return;
     }
     eventChatter.DispatchGameEvent(player, g_EventTypeAchievement, achievement->name[0]);
+
+    BotMemoryDetail achievementDetail;
+    achievementDetail.Add("achievement_id", achievement->ID);
+    achievementDetail.Add("achievement_name", achievement->name[0]);
+
+    RecordBotEventByGuid(player, MEMORY_EVENT_ACHIEVEMENT, MEMORY_NO_ACTOR, achievement->name[0], achievementDetail.Dump());
 
     // Guild-specific achievement event for real players only
     if (player->GetGuild() && g_EnableGuildEventChatter && !g_GuildEventTypeGuildAchievement.empty())

@@ -6,6 +6,7 @@
 #include <vector>
 #include <deque>
 #include <unordered_map>
+#include <unordered_set>
 #include <mutex>
 #include <ctime>
 #include "ScriptMgr.h"  // Ensure WorldScript is defined
@@ -277,6 +278,46 @@ extern bool g_DisableForParty;
 extern bool g_EnableTypingSimulation;
 extern uint32_t g_TypingSimulationBaseDelay;      // Base delay in milliseconds
 extern uint32_t g_TypingSimulationDelayPerChar;   // Delay per character in milliseconds
+
+// --------------------------------------------
+// Episodic Bot Memory
+//
+// Event capture is deny-listed, never allow-listed: a type that appears in no setting
+// below is still captured, so adding a new kind of memory needs no config change.
+// --------------------------------------------
+extern bool        g_MemoryEnable;
+extern bool        g_MemoryEnableSummarization;
+extern std::unordered_set<std::string> g_MemoryDisabledEventTypes;   // types never captured
+extern uint32_t    g_MemoryCoalesceWindowSec;      // repeats inside this window bump `count`
+extern uint32_t    g_MemoryLootQualityMin;         // minimum item quality worth remembering
+extern uint32_t    g_MemoryAttackerDedupeSec;      // one attacked_by row per attacker per window
+extern uint32_t    g_MemoryDeathCauseGraceSec;     // how long a recorded death cause suppresses the fallback
+extern uint32_t    g_MemoryFlushIntervalSec;       // buffered events -> database
+extern uint32_t    g_MemorySummarizeThreshold;     // unsummarized events before a chapter is written
+extern uint32_t    g_MemorySummarizeIntervalSec;
+extern uint32_t    g_MemorySummarizeMaxAgeHours;   // ...or this much age, whichever comes first
+extern uint32_t    g_MemorySummarizeMaxEvents;     // per-chapter cap on events fed to the model
+extern uint32_t    g_MemorySummarizeBotsPerPass;
+extern uint32_t    g_MemoryMaxChapters;            // beyond this the oldest half is compacted
+extern uint32_t    g_MemoryRetrievalChapters;
+extern uint32_t    g_MemoryRetrievalEvents;
+extern uint32_t    g_MemorySpeakerHistoryEvents;
+extern uint32_t    g_MemoryRecencyHalfLifeHours;
+extern float       g_MemoryDefaultRarityWeight;    // weight for event types nobody configured
+extern std::unordered_map<std::string, float> g_MemoryRarityWeights;
+extern std::vector<std::string> g_MemoryDetailSkipKeys;   // detail keys too noisy for a prompt
+extern bool        g_MemoryLlmLogEnable;           // record every summariser call for inspection
+extern uint32_t    g_MemoryLlmLogKeepRows;         // newest N rows kept; 0 keeps everything
+
+// Memory prompt templates
+extern std::string g_MemorySummarizePromptTemplate;
+extern std::string g_MemoryCompactPromptTemplate;
+extern std::string g_MemoryIdentityTemplate;
+extern std::string g_MemoryChapterHeaderTemplate;
+extern std::string g_MemoryChapterLineTemplate;
+extern std::string g_MemoryEventHeaderTemplate;
+extern std::string g_MemoryEventLineTemplate;
+extern std::string g_MemorySpeakerHistoryTemplate;
 
 // --------------------------------------------
 // Loader Functions
